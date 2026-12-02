@@ -1,14 +1,6 @@
-<script>
-  MathJax = {
-    tex: {
-      inlineMath: [['$', '$'], ['\\(', '\\)']],
-      displayMath: [['$$', '$$'], ['\\[', '\\]']]
-    }
-  };
-</script>
-<script id="MathJax-script" async
-  src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml.js">
-</script>
+**Posts:** **Scaffolded Pretraining with Mixture of Training (MoT)** | [Procedural Graphs: Self-Evolving Execution Structures for LLM Agents](./procedural-graphs.md)
+
+---
 
 # Building Models like Software: Scaffolded Pretraining with Mixture of Training (MoT)
 
@@ -79,4 +71,4 @@ By proving that language model pretraining can be factorized into independently 
 ---
 
 ### References
-1. *Sabry, M., Augenstein, S., Rush, K., & Dery, L. (2026). Mixture of Training: Recombining Small-Scale Scaffolded Pretraining Runs into a Larger Language Model. arXiv:2608.13277v1 [cs.CL].*
+1. *Sabry, M., Augenstein, S., Rush, K., & Dery, L. (2026). Mixture of Training: Recombining Small-Scale Scaffolded Pretraining Runs into a Larger Language Model. arXiv:2608.13277v1 [cs.CL].* [arXiv](https://arxiv.org/abs/2608.13277) · [Local PDF](./papers/2608.13277_mixture_of_training.pdf)
