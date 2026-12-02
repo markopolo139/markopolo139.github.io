@@ -7,27 +7,19 @@ title: "Procedural Graphs: Self-Evolving Execution Structures for LLM Agents"
 
 # Teaching Agents What to Do Next: Self-Evolving Procedural Graphs for LLM Agents
 
-Large language model (LLM) agents are increasingly tasked with multi-step, long-horizon workflows: querying APIs, navigating interactive environments, tracking user constraints across turns, and managing resources over dozens of steps. Yet most agents still decide what to do next through **unconstrained text generation** conditioned on a flat, ever-growing log of past actions and observations (as in a standard ReAct loop).
+Large language model (LLM) agents now run multi-step workflows across dozens of turns: querying APIs, navigating interactive environments, tracking user constraints, and managing resources over time. Even so, most agents still pick each next action through unconstrained text generation over a flat, growing log of past actions and observations, as in a standard ReAct loop.
 
-In short tasks, free-form reasoning works well. As trajectories lengthen, however, leaving procedural knowledge implicit inside a growing context window creates a predictable set of failures: agents lose track of their high-level goal, invoke tools out of order, skip prerequisite checks before committing an action, or get stuck in unproductive retry loops.
+Free-form reasoning works well on short tasks. Once trajectories stretch out, keeping execution rules implicit inside the prompt history breaks down. Agents drift from the main goal, call tools out of order, commit actions without running prerequisite checks, or loop on repeated retries.
 
-The paper *Procedural Graphs: Self-Evolving Execution Structures for LLM Agents* (Lu et al., 2026) asks a clean structural question: **if Knowledge Graphs organize factual knowledge to answer *"what-is"* questions, can an analogous graph organize procedural knowledge to answer *"what-to-do"* questions—and evolve automatically from experience?**
+*Procedural Graphs: Self-Evolving Execution Structures for LLM Agents* (Lu et al., 2026) draws a direct parallel with Knowledge Graphs. Knowledge Graphs organize facts to answer "what-is" questions. Could a similar graph structure organize execution knowledge to answer "what-to-do" questions, and evolve from experience on its own?
 
 ---
 
 ## Why Free-Form Agents and Existing Priors Fall Short
 
-Before introducing Procedural Graphs, it helps to see why existing ways of giving agents "procedural memory" each miss an essential piece of the puzzle:
+Existing ways of giving agents procedural memory each fall short in a different way. Free-form textual memory and self-reflection methods such as MemoryBank and ExpeL record lessons or summaries as natural-language notes. Useful experience survives, yet the solver still has to work out on its own when a note applies and how adjacent steps depend on each other. State-conditioned guideline systems such as AutoGuide retrieve advice tied to the current state, but they treat rules as isolated fragments rather than linking sequential actions across a task. Hardcoded workflows and state machines sit at the opposite extreme: they enforce valid transitions directly, at the cost of manual engineering and brittle failure when a task deviates from human assumptions.
 
-* **Free-form textual memory and self-reflection** (e.g., MemoryBank, ExpeL) store lessons or past summaries as natural-language notes. While useful experience is preserved, the solver still has to infer on its own *when* a note applies to the current step and *how* consecutive actions depend on one another.
-* **State-conditioned guidelines** (e.g., AutoGuide) retrieve more targeted advice for a given state, but treat rules as isolated fragments rather than explicitly connecting sequential steps across a task.
-* **Hardcoded workflows and state machines** enforce valid transitions explicitly, but they are rigid and rely heavily on manual engineering—and if a human-designed workflow encodes bad assumptions, the agent is stuck with them.
-
-What an agent actually needs is procedural knowledge that is:
-1. **Explicit and structured** enough to steer it away from invalid tool sequences,
-2. **Soft and flexible** enough not to strip away the LLM's contextual reasoning,
-3. **Localized** to where the agent currently stands in a task, and
-4. **Editable from execution feedback** without touching model weights.
+Between those extremes, an agent needs procedural knowledge with enough explicit structure to steer it away from invalid tool sequences while leaving room for contextual reasoning. It also needs to remain localized to the agent's current position in a task and stay editable from execution feedback without changing model weights.
 
 ![Knowledge Graph vs. Procedural Graph](/assets/images/procedural_graphs/fig1_kg_vs_pg.png)
 *Figure 1: Knowledge Graphs organize factual knowledge into `(entity, relation, entity)` triplets to answer "what-is" questions. Procedural Graphs organize task execution into `(procedure, relation, procedure)` triplets to answer "what-to-do" questions. Source: Lu et al. (2026), arXiv:2609.09153.*
@@ -36,7 +28,7 @@ What an agent actually needs is procedural knowledge that is:
 
 ## How the Procedural Graph Framework Works
 
-A **Procedural Graph (PG)** externalizes a domain's execution structure outside the model weights as a directed, attributed graph. As illustrated in Figure 2, the framework splits its lifecycle into two complementary phases: **online inference** (where the graph is frozen and supplies step-by-step situational guidance) and **offline self-evolution** (where an LLM refiner revises the graph between batches of tasks using execution feedback).
+A **Procedural Graph (PG)** externalizes a domain's execution structure outside the model weights as a directed, attributed graph. As Figure 2 shows, the framework runs in two phases: online inference, where the graph stays frozen and supplies step-by-step guidance, and offline self-evolution, where an LLM refiner edits the graph between task batches using execution feedback.
 
 ![Overview of the Procedural Graph framework](/assets/images/procedural_graphs/fig2_framework_overview.png)
 *Figure 2: Overview of the Procedural Graph framework. Left: procedural triplets and edge attributes define the graph $G$. Middle (online, graph frozen): the active node $u_t$ is localized, its $h$-hop neighborhood $G_t$ is extracted, and a guidance LLM translates it into situational guidance $g_t$ for the solver. Right (offline): an LLM refiner analyzes execution trajectories, proposes structural edits $\Delta G$, and commits only candidates that pass structural checks and validation gating, while storing rejected proposals in rejection memory. Source: Lu et al. (2026), arXiv:2609.09153.*
@@ -47,28 +39,23 @@ Formally, a Procedural Graph is a directed, attributed graph:
 
 $$G = (V, R, E, \Phi), \qquad E \subseteq V \times R \times V$$
 
-* **Nodes ($V$)** represent abstract procedures—such as tool calls, reusable skills, internal reasoning steps, or task-status markers like `Start` and `End`.
-* **Relations ($R$)** define a vocabulary of transition types between procedures (for example, `LEADS_TO` or `PROVIDES_INPUT_FOR`).
-* **Directed Edges ($e = (u, r, v) \in E$)** encode permissible transitions: procedure $v$ is admissible after $u$ under relation $r$.
-* **Edge Attributes ($\Phi(e)$)** attach structured natural-language execution advice to each edge. In the paper's implementation, every edge carries three fields:
-  * `condition`: when this transition should be taken,
+* Nodes ($V$) represent abstract procedures, including tool calls, reusable skills, internal reasoning steps, and task-status markers such as `Start` and `End`.
+* Relations ($R$) define a vocabulary of transition types between procedures (for example, `LEADS_TO` or `PROVIDES_INPUT_FOR`).
+* Directed edges ($e = (u, r, v) \in E$) encode permissible transitions: procedure $v$ is admissible after $u$ under relation $r$.
+* Edge attributes ($\Phi(e)$) attach structured execution advice to each edge. In the paper's implementation, the edge attribute schema uses three text fields:
+  * `condition`: when to take the transition,
   * `guidance`: how to execute the step effectively, and
   * `pitfalls`: common mistakes or failure modes to avoid.
 
-To make this concrete, consider an edge from a financial-planning domain: `(cash_flow_forecast, LEADS_TO, fund_raising_request)`. Its attributes might specify:
-* **condition:** projected runway falls below the safety buffer;
-* **guidance:** submit the request early to allow for financing delivery delay;
-* **pitfalls:** do not stack a second request while one is already pending.
-
-Notice what this buys us compared to plain tool definitions: the graph explicitly encodes *prerequisites*, *timing*, and *failure guards* in a form both humans and LLMs can inspect and edit.
+In a financial-planning domain, an edge `(cash_flow_forecast, LEADS_TO, fund_raising_request)` stores those rules directly on the transition. Its `condition` triggers when projected runway falls below the safety buffer, its `guidance` advises submitting the request early to allow for financing delivery delay, and its `pitfalls` warn against stacking a second request while one is already pending. Unlike plain tool schemas, the graph encodes prerequisites, timing, and failure guards in a form that both humans and LLMs can inspect and edit.
 
 ---
 
 ### 2. Online Inference: Generative Procedural Graph Guidance
 
-At test time, how should the agent consult $G$? A tempting naive baseline is flat similarity search—retrieving whichever edge attribute looks closest to the current query. The paper points out a critical flaw with isolated retrieval: if you retrieve advice for `submit` without seeing the incoming `check_answer` transition, you lose the prerequisite verification step that makes `submit` safe. Another naive option is dumping the entire graph $G$ into the solver's prompt, which bloats context and can distract the model with irrelevant branches.
+Two naive ways of reading a graph at test time fail quickly. Flat similarity search retrieves whichever edge attribute looks closest to the query, which drops topological context: pulling advice for `submit` without seeing an incoming `check_answer` transition removes the verification step that makes `submit` safe. Stuffing the full graph $G$ into the solver prompt avoids missing edges, but bloats context and exposes irrelevant branches.
 
-Instead, **Generative Procedural Graph Guidance** uses a three-step **locate $\to$ extract $\to$ generate** pipeline at every decision step $t$. Let $q$ be the user query and $\mathcal{T}_t = (a_1, o_1, \dots, a_{t-1}, o_{t-1})$ be the interleaved history of actions and observations up to step $t$, with an initialization marker $a_0 = \text{Start}$ so the agent begins at $u_1 = \text{Start}$:
+Generative Procedural Graph Guidance avoids both failure modes with a three-step pipeline (locate, extract, and generate) at each decision step $t$. Let $q$ be the user query and $\mathcal{T}_t = (a_1, o_1, \dots, a_{t-1}, o_{t-1})$ be the interleaved history of actions and observations up to step $t$, initialized with $a_0 = \text{Start}$ so the agent starts at $u_1 = \text{Start}$:
 
 $$u_t = \mathrm{Match}(a_{t-1}, V)$$
 
@@ -76,101 +63,91 @@ $$G_t = \begin{cases} \mathcal{N}_h(u_t), & \text{if } u_t \neq \emptyset, \\ G,
 
 $$g_t = \Psi\big(G_t, q, \mathcal{T}_{t-w:t}\big)$$
 
-Let's unpack each piece:
-1. **Locate ($u_t$):** $\mathrm{Match}$ grounds the agent in the graph by matching its most recent procedure $a_{t-1}$ (e.g., the last tool call) to a node in $V$.
-2. **Extract ($G_t$):** If a matching node is found, the framework extracts $\mathcal{N}_h(u_t)$—the connected directed neighborhood reachable within $h$ outgoing hops from $u_t$ (using $h = 2$ in the paper). Reading a connected $h$-hop subgraph exposes both immediate next steps and their near-term follow-ups in topological context. If matching fails ($u_t = \emptyset$), it safely falls back to the full graph $G$.
-3. **Generate ($g_t$):** A guidance LLM $\Psi$ reads the serialized subgraph $G_t$ (its nodes, transitions, and `condition` / `guidance` / `pitfalls` edge attributes) alongside the query $q$ and a sliding window $\mathcal{T}_{t-w:t}$ of the most recent trajectory steps. Rather than handing the solver raw graph JSON, $\Psi$ translates the static graph structure into concise, step-specific situational guidance $g_t$.
+First, $\mathrm{Match}$ locates the agent in $G$ by matching its most recent procedure $a_{t-1}$ (such as the last tool call) to a node $u_t \in V$. Next, if a node matches, the framework extracts $\mathcal{N}_h(u_t)$, the directed neighborhood reachable within $h$ outgoing hops of $u_t$ ($h = 2$ in the paper). Reading a connected $h$-hop subgraph keeps both immediate actions and near-term follow-ups in view; if matching fails ($u_t = \emptyset$), it falls back to the full graph $G$. Finally, a guidance LLM $\Psi$ reads the serialized subgraph $G_t$ (its nodes, transitions, and `condition`, `guidance`, and `pitfalls` attributes) together with the query $q$ and a sliding window $\mathcal{T}_{t-w:t}$ of recent steps. Instead of passing raw graph JSON to the solver, $\Psi$ condenses the local graph structure into step-specific guidance $g_t$.
 
-Finally, $g_t$ is appended to the solver's prompt, and the solver chooses its next action softly:
+That guidance $g_t$ is appended to the solver prompt, and the solver samples its next action softly:
 
 $$a_t \sim P_{\text{solver}}(\cdot \mid q, \mathcal{T}_t, g_t)$$
 
-Because $g_t$ is natural-language guidance rather than a hard state-machine mask, it **biases** the solver toward valid transitions and verification steps while preserving full reasoning flexibility when an edge case demands adaptation.
+Because $g_t$ is natural-language advice rather than a hard state-machine mask, it steers the solver toward valid transitions and verification steps while leaving it free to adapt when an edge case calls for it.
 
 ---
 
 ### 3. Offline Self-Evolution: Learning the Graph Without Touching Weights
 
-Hand-crafting a Procedural Graph is feasible for simple workflows, but tedious—and error-prone—for complex domains. To eliminate manual graph engineering, the paper introduces an **offline closed-loop self-evolution mechanism** that updates graph topology and edge attributes across refinement rounds $k = 1, \dots, K$, starting from either an expert prior or a bare `Start` $\to$ `End` skeleton.
+Writing a Procedural Graph by hand works for small workflows, yet becomes tedious and error-prone in complex domains. To remove manual authoring, the paper introduces an offline closed-loop self-evolution procedure that updates graph topology and edge attributes across refinement rounds $k = 1, \dots, K$, starting from either an expert prior or a bare `Start` $\to$ `End` skeleton.
 
-Crucially, the graph stays **frozen** during every individual training or validation episode; evolution happens strictly *between* batches. Each round $k$ begins from the currently retained checkpoint $G_{k-1}$ and executes four steps:
+The graph stays frozen throughout every individual training or validation episode; updates occur strictly between batches. Each round $k$ starts from the current checkpoint $G_{k-1}$ and runs four steps:
 
-1. **Diagnostic Rollout:** The solver runs with $G_{k-1}$ on a batch of training tasks $\mathcal{B}_k \subset \mathcal{D}_{\text{train}}$, producing trajectories and task scores $\mathcal{E}_k = \{(q_i, \mathcal{T}_i^{(k)}, S_i^{(k)})\}$. High-scoring trajectories act as success examples, while low-scoring trajectories reveal failure patterns.
-2. **Feedback-Driven Mutation:** An offline LLM refiner contrasts the failed and successful trajectories to pinpoint repeated error loops, missing checks, or effective multi-step shortcuts. It outputs a structured edit set $\Delta G_k$ built from two primitive operations:
-   * **Add:** insert missing verification nodes or transition edges;
-   * **Delete:** prune nodes or edges that steer the agent into loops, deadlocks, or errors.
-   
-   Updating an edge's `condition`, `guidance`, or `pitfalls` attributes uses the exact same interface (deleting the edge and re-adding it with revised attributes). Applying $\Delta G_k$ to a copy of the checkpoint yields the candidate graph $G_k^{\text{cand}} = G_{k-1} \oplus \Delta G_k$.
-3. **Structural Verification and Validation Gating:** Before running expensive validation episodes, a structural verifier checks that the candidate has valid node/relation types, valid edge endpoints, optional acyclicity (when cycles are disallowed, cycle-closing edges are repaired), and a directed path from every node to a zero-out-degree terminal node. Malformed candidates are discarded immediately. Structurally valid candidates are evaluated on a held-out validation set $\mathcal{D}_{\text{val}}$:
+1. During the diagnostic rollout, the solver runs with $G_{k-1}$ on a training batch $\mathcal{B}_k \subset \mathcal{D}_{\text{train}}$, producing trajectories and task scores $\mathcal{E}_k = \{(q_i, \mathcal{T}_i^{(k)}, S_i^{(k)})\}$. High-scoring trajectories act as success examples, while low-scoring trajectories reveal failure patterns.
+
+2. For feedback-driven mutation, an offline LLM refiner contrasts failed and successful trajectories to spot repeated error loops, missing checks, or useful multi-step shortcuts. It outputs a structured edit set $\Delta G_k$ built from two primitive operations: adding missing verification nodes or transition edges, and deleting nodes or edges that steer the agent into loops, deadlocks, or errors. Editing an edge's `condition`, `guidance`, or `pitfalls` fields uses the same interface by deleting the edge and re-adding it with revised text. Applying $\Delta G_k$ to a copy of the checkpoint yields the candidate graph $G_k^{\text{cand}} = G_{k-1} \oplus \Delta G_k$.
+
+3. Structural verification and validation gating filter the candidate before it is committed. A structural verifier first checks node and relation types, edge endpoints, optional acyclicity (repairing cycle-closing edges when cycles are disallowed), and reachability from every node to a zero-out-degree terminal node. Malformed candidates are discarded before running expensive validation episodes. Valid candidates are evaluated on a held-out validation set $\mathcal{D}_{\text{val}}$:
 
    $$G_k = \begin{cases} G_k^{\text{cand}}, & \text{if } S_{\text{val}}(G_k^{\text{cand}}) \ge S_{\text{val}}(G_{k-1}), \\ G_{k-1}, & \text{otherwise}. \end{cases}$$
 
-   Only candidates that match or improve held-out validation performance are committed; anything worse is rolled back.
-4. **Rejection Memory as a Safeguard:** Without memory of past failures, an LLM refiner can easily propose the same broken edit twice. Whenever a candidate fails structural checks or validation gating, the framework logs the candidate, proposed edits $\Delta G_k$, diagnostics/validation outcome, and training traces into a rejection memory $\mathcal{H}_{\text{rejected}}$. On the next round, the refiner receives $\mathcal{H}_{\text{rejected}}$ as negative evidence:
+   Only candidates that match or improve held-out validation performance are committed; worse candidates are rolled back.
+
+4. Rejection memory discourages the refiner from repeating failed edits. Whenever a candidate fails structural checks or validation gating, the framework logs the proposed edits $\Delta G_k$, candidate graph (when available), training traces, and either structural-failure diagnostics or validation score into a rejection memory $\mathcal{H}_{\text{rejected}}$, which is supplied as negative evidence on the next round:
 
    $$\Delta G_{k+1} \sim P_{\text{refiner}}(\cdot \mid G_k, \mathcal{C}_{k+1}, \mathcal{H}_{\text{rejected}})$$
 
-   A subtle implementation detail makes this work in practice: when concatenated training trajectories exceed the refiner's context limit, the framework truncates tokens from the **beginning** rather than the end ($\mathcal{C}_k$), preserving the final steps of each trajectory where failures, loops, and final outcomes actually occur.
+   When the concatenated training traces exceed the refiner's context limit $L_{\max}$, excess tokens are dropped from the beginning of the combined log to retain the final $L_{\max}$ tokens as $\mathcal{C}_k$, preserving the most recent trajectory endings where failures and outcomes appear.
 
 ---
 
 ### 4. Case Study: Watching a Graph Evolve from Scratch
 
-To make self-evolution tangible, Figure 5 tracks how the Procedural Graph evolves from a completely empty `START -> END` skeleton on a long-horizon financial simulator (where an agent acts as CFO of a microfinance lender across 132 simulated months and multiple economic crises):
+Figure 5 tracks how a Procedural Graph evolves from an empty `START -> END` skeleton in a long-horizon financial simulator, where an agent acts as CFO of a microfinance lender across 132 simulated months and multiple economic crises.
 
 ![Topological evolution of the CFO Procedural Graph](/assets/images/procedural_graphs/fig5_cfo_topology_evolution.png)
 *Figure 5: Topological evolution of the CFO Procedural Graph from an empty `START -> END` initialization. Green nodes/edges `[+]` indicate additions and red dashed elements `[-]` indicate pruned branches. Source: Lu et al. (2026), arXiv:2609.09153.*
 
-* **Generation A (Backbone Discovery):** Starting from nothing, the first evolution round discovers the core monthly financial routine: check cash $\to$ calculate cash-flow forecast $\to$ save a note $\to$ check market data $\to$ decide on capital (`fund_raising_request`, `book_closing`, or `pass_action`).
-* **Generation B (External Working Memory):** Next, the refiner inserts `[+] recall_notes` right after `Month Start`. Paired with `save_note` at the end of the forecast, the graph effectively invents durable cross-month working memory so key runway numbers survive across turns.
-* **Generation C (Branch Pruning):** The refiner identifies that the passive `[-] pass_action` ("do nothing") branch leads to missed decisions and prunes it from the graph.
-* **Generation D (Administrative Bypass):** Finally, the refiner discovers an environment subtlety—invoking `fund_raising_request` already advances the simulation month—and replaces the `fund_raising_request -> book_closing` edge with a direct link to `END`, preventing redundant double-advances.
+In Generation A, the first update round discovers the core monthly routine from scratch: check cash, calculate the cash-flow forecast, save a note, check market data, and pick a capital decision (`fund_raising_request`, `book_closing`, or `pass_action`). Generation B then inserts `[+] recall_notes` right after `Month Start`. Paired with `save_note` after forecasting, the graph builds cross-month working memory so key runway figures survive across turns.
+
+Later updates clean up control flow around environment mechanics. Generation C prunes the passive `[-] pass_action` ("do nothing") branch and its incident edges, leaving `fund_raising_request` and `book_closing` as the remaining choices after `Decide_Capital`. Finally, Generation D uncovers a subtle simulator behavior: invoking `fund_raising_request` already advances the simulation month. Replacing the `fund_raising_request -> book_closing` edge with a direct link to `END` avoids prompting a second month-advancing action right after fundraising.
 
 ---
 
 ## Advantages and Disadvantages
 
-By moving procedural knowledge out of opaque prompt histories and into an explicit, self-evolving graph, the Procedural Graph framework introduces clear trade-offs:
+Storing execution rules outside model weights changes both how an agent can adapt and what it costs to run.
 
 ### Advantages
-* **Preserves Reasoning Freedom:** Unlike rigid state machines, generative guidance advises rather than dictates the next action, letting the solver handle unexpected observations flexibly.
-* **Inspectable and Weight-Free:** Procedural rules live in human-readable triplets and edge attributes, making it easy to audit *why* an agent behaves a certain way and to update behavior without fine-tuning model weights.
-* **Automated Discovery and Self-Repair:** Starting from a minimal skeleton, self-evolution can build competitive workflows automatically—and even repair flawed human-written priors that initially degrade performance.
-* **Localized Context:** Extracting only the $h$-hop neighborhood keeps guidance focused on immediately relevant transitions and prerequisites instead of overwhelming the context with the entire task graph.
-* **Safe Iterative Improvement:** Structural verification, held-out validation gating, and rejection memory work together to block regressions and stop the refiner from repeating failed edits.
+* Unlike rigid state machines, generative guidance advises rather than dictates the next step, leaving the solver free to handle unexpected observations.
+* Procedural rules live in readable triplets and edge attributes, making it straightforward to audit why an agent took an action and update behavior without fine-tuning weights.
+* Starting from a minimal skeleton, offline evolution discovers working workflows on its own and can repair flawed human-written priors that initially hurt performance.
+* Extracting only the $h$-hop neighborhood keeps prompts focused on immediate transitions and prerequisites instead of stuffing the entire task graph into context.
+* Structural verification, held-out validation gating, and rejection memory guard against regressions on the validation split and discourage the refiner from repeating failed edits.
 
 ### Disadvantages and Open Limitations
-* **Per-Step Inference Overhead:** Calling a separate guidance LLM $\Psi$ at every decision step adds latency and token cost. Even when localized guidance reduces the number of solver steps, total token usage typically remains higher than an unguided baseline.
-* **Fragility of Exact Node Matching:** Online localization relies on exact matching between the last action and node names in $V$. When an action doesn't match (or is novel), the system falls back to the full graph, temporarily losing localization benefits. Furthermore, the structural validator checks graph reachability and endpoint validity, but does not independently verify that action node names match the live tool catalog.
-* **Offline Evolution Cost and Validation Variance:** Running multiple training rollouts and held-out validation evaluations per evolution round is compute-intensive, and on small validation sets, stochastic or borderline task outcomes can make gating noisy.
-* **Dependence on Clear Evaluation Signals:** Contrasting successful and failed trajectories—and gating candidates—requires reliable task scores or rubrics during offline evolution.
-* **Untested Cross-Model Transfer:** In the paper, the solver, guidance model, and refiner always use the same underlying LLM family; how well a Procedural Graph evolved with one model transfers to a different solver model or tool interface remains an open question.
+* Calling a separate guidance LLM $\Psi$ at every decision step adds latency and token overhead. Even when guidance shortens trajectories, total token usage typically stays above an unguided baseline.
+* Online localization depends on exact matching between the last action and node names in $V$. An unmatched or novel action forces a fallback to the full graph, temporarily losing localization. Meanwhile, the structural validator checks reachability and endpoint validity, not whether action node names still match the live tool catalog.
+* Running training rollouts and held-out validation across multiple evolution rounds is compute-intensive, and small validation sets can make gating noisy on stochastic or borderline tasks.
+* Contrasting successful and failed trajectories, as well as gating candidates, requires reliable task scores or rubrics during offline evolution.
+* In the paper, the solver, guidance model, and refiner always use the same underlying LLM family. How well a Procedural Graph evolved with one model transfers to a different solver model or tool interface remains untested.
 
 ---
 
 ## Experimental Takeaways
 
-The authors evaluate Procedural Graphs across **seven benchmarks** spanning distinct agentic challenges—multi-hop search QA (HotpotQA), multi-turn instruction retention (MultiChallenge), open-ended professional work graded by expert rubrics (GDPval), embodied household planning (ALFWorld), policy-compliant tool use ($\tau$-bench), multi-turn function calling (BFCL v3), and long-horizon financial management under macroeconomic crises (EnterpriseArena)—across **four frontier LLM families** and **seven baselines** ranging from unguided ReAct to episodic memory, retrieved trajectories, state-conditioned guidelines, induced linear workflows, and textual action rules.
+The authors test Procedural Graphs on seven benchmarks covering distinct agentic tasks: multi-hop search QA (HotpotQA), multi-turn instruction retention (MultiChallenge), open-ended professional work graded by expert rubrics (GDPval), embodied household planning (ALFWorld), policy-compliant tool use ($\tau$-bench), multi-turn function calling (BFCL v3), and long-horizon financial management under macroeconomic crises (EnterpriseArena). Evaluation spans four frontier LLM families and seven baselines, ranging from unguided ReAct to episodic memory, retrieved trajectories, state-conditioned guidelines, induced linear workflows, and textual action rules.
 
-Rather than focusing on raw benchmark numbers, five high-level conclusions stand out:
+Across almost every model-benchmark pair, Procedural Graphs beat unguided ReAct as well as flat memory, exemplar retrieval, isolated guideline, and linear-workflow baselines. Explicit transitions between consecutive steps, paired with `condition` and `pitfalls` attributes, cut ordering errors and forgotten constraints. In the financial simulator, guidance does not push all models toward the same tool-call volume either: it trims redundant state-checking loops in overly verbose models while nudging cautious models to run forecasts and request financing early before liquidity crises hit (since capital arrives with a multi-month lag). In a function-calling case study, the graph also encourages restraint, helping the agent stop cleanly after returning a requested flight quote rather than continuing into unrequested booking actions.
 
-1. **Connected Transitions Beat Isolated Memory and Rules:** Across almost every model–benchmark pair, Procedural Graphs outperform unguided ReAct as well as flat memory, exemplar retrieval, isolated guideline, and linear-workflow baselines. Explicit connections between consecutive steps—plus `condition` and `pitfalls` edge attributes—consistently help agents avoid ordering errors and forgotten constraints.
-2. **Guidance Improves Timing and Restraint, Not Just Call Volume:** In the long-horizon financial simulator, guidance does not push all models in the same direction on call count: it trims redundant state-checking loops in overly verbose models while prompting cautious models to run forecasts and request financing *anticipatorily* before liquidity crises hit (since capital arrives with a multi-month lag). Similarly, in function-calling tasks, the graph teaches **restraint**—helping the agent stop cleanly after providing a requested flight quote instead of continuing into unauthorized booking actions.
-3. **Self-Evolution Rivals Experts from Scratch—and Repairs Flawed Human Priors:** Comparing initialization strategies reveals two striking results (Figure 6):
-   * On multi-hop QA, evolving from a minimal `Start -> End` skeleton discovers a cleaner, more effective graph than starting from an expert-written prior (*emergent simplicity*).
-   * On multi-turn instruction following, a poorly matched human prior actually *hurts* performance compared to having no graph at all, and a single-pass offline update makes it even worse. Running the closed-loop self-evolution with validation gating repairs the broken prior in two phases—first pruning misleading edges, then restructuring the control flow—recovering up to the performance of a scratch-evolved graph.
+Figure 6 highlights two patterns across initialization strategies. On multi-hop QA (HotpotQA), evolving from a minimal `Start -> End` skeleton discovers a cleaner, stronger graph than starting from an expert-written prior, a phenomenon the authors call emergent simplicity. On multi-turn instruction following (MultiChallenge), a mismatched human prior actually hurts performance compared to having no graph at all, and a single-pass offline update makes things worse. Running closed-loop evolution with validation gating repairs that broken prior in two phases, first pruning misleading edges and then restructuring the control flow, until it catches up with a graph evolved from scratch.
 
 ![Self-evolution trajectories on HotpotQA and MultiChallenge](/assets/images/procedural_graphs/fig6_self_evolution_trajectories.png)
 *Figure 6: Self-evolution validation trajectories comparing evolution from a static expert prior vs. from scratch. (a) On HotpotQA, starting from scratch surpasses the expert-initialized trajectory. (b) On MultiChallenge, iterative updates with validation gating repair a flawed initial expert prior. Source: Lu et al. (2026), arXiv:2609.09153.*
 
-4. **Localization and Generative Translation Both Matter:** Ablation experiments confirm that *how* the graph is fed to the solver is critical. Simply injecting the raw full graph—or even generating guidance from the full graph—can degrade performance on step-sensitive embodied tasks while ballooning token counts. Localizing to the 2-hop neighborhood around the active node and translating it with a guidance model achieves the strongest task performance while substantially cutting token cost compared to full-graph generative guidance.
-5. **The Step-vs.-Token Trade-Off:** Because localized guidance catches prerequisite checks early and prevents dead-end loops, it shortens agent trajectories (fewer solver steps) on complex multi-step tasks. However, running the guidance model at every step still leaves total token consumption higher than an unguided ReAct baseline—pointing naturally to future optimizations like caching guidance across steps or triggering guidance selectively only at branch points.
+Ablations show that how the graph reaches the solver matters just as much as the graph itself. Injecting the raw full graph, or even generating guidance from the full graph, can degrade performance on step-sensitive embodied tasks while ballooning token counts. Localizing to the 2-hop neighborhood around the active node and translating it with the guidance model yields the best task performance while cutting token cost sharply relative to full-graph generative guidance. Catching prerequisites early and avoiding dead-end loops reduces the number of solver steps on complex tasks. Even so, invoking the guidance model at every step keeps total token usage above unguided ReAct. Future optimizations such as caching guidance across steps or calling $\Psi$ only at branch points could reduce that overhead.
 
 ---
 
 ## Summary
 
-Procedural Graphs offer an intuitive, technically grounded bridge between free-form LLM reasoning and rigid symbolic workflows. By representing execution logic as `(procedure, relation, procedure)` triplets with conditional advice and pitfalls, translating only the agent's local 2-hop neighborhood at runtime, and evolving the graph offline behind structural checks, validation gating, and rejection memory, the framework gives LLM agents an inspectable, self-improving sense of *what to do next*.
+Procedural Graphs sit between free-form ReAct loops and rigid symbolic workflows. Execution logic lives outside model weights as `(procedure, relation, procedure)` triplets annotated with `condition`, `guidance`, and `pitfalls` fields, translated at runtime from the local 2-hop neighborhood around the active node. Offline self-evolution then updates the graph behind structural verification, validation gating, and rejection memory, giving LLM agents inspectable workflow guidance that improves across batches without touching model parameters.
 
 ---
 
