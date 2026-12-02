@@ -53,7 +53,7 @@ In a financial-planning domain, an edge `(cash_flow_forecast, LEADS_TO, fund_rai
 
 ### 2. Online Inference: Generative Procedural Graph Guidance
 
-Two naive ways of reading a graph at test time fail quickly. Flat similarity search retrieves whichever edge attribute looks closest to the query, which drops topological context: pulling advice for `submit` without seeing an incoming `check_answer` transition removes the verification step that makes `submit` safe. Stuffing the full graph $G$ into the solver prompt avoids missing edges, but bloats context and exposes irrelevant branches.
+Using the graph effectively at inference time is not as simple as retrieving a single rule or pasting the entire graph into the prompt. Flat similarity search retrieves whichever edge attribute looks closest to the query, which drops topological context: pulling advice for `submit` without seeing an incoming `check_answer` transition removes the verification step that makes `submit` safe. Stuffing the full graph $G$ into the solver prompt avoids missing edges, but bloats context and exposes irrelevant branches.
 
 Generative Procedural Graph Guidance avoids both failure modes with a three-step pipeline (locate, extract, and generate) at each decision step $t$. Let $q$ be the user query and $\mathcal{T}_t = (a_1, o_1, \dots, a_{t-1}, o_{t-1})$ be the interleaved history of actions and observations up to step $t$, initialized with $a_0 = \text{Start}$ so the agent starts at $u_1 = \text{Start}$:
 
@@ -63,13 +63,9 @@ $$G_t = \begin{cases} \mathcal{N}_h(u_t), & \text{if } u_t \neq \emptyset, \\ G,
 
 $$g_t = \Psi\big(G_t, q, \mathcal{T}_{t-w:t}\big)$$
 
-First, $\mathrm{Match}$ locates the agent in $G$ by matching its most recent procedure $a_{t-1}$ (such as the last tool call) to a node $u_t \in V$. Next, if a node matches, the framework extracts $\mathcal{N}_h(u_t)$, the directed neighborhood reachable within $h$ outgoing hops of $u_t$ ($h = 2$ in the paper). Reading a connected $h$-hop subgraph keeps both immediate actions and near-term follow-ups in view; if matching fails ($u_t = \emptyset$), it falls back to the full graph $G$. Finally, a guidance LLM $\Psi$ reads the serialized subgraph $G_t$ (its nodes, transitions, and `condition`, `guidance`, and `pitfalls` attributes) together with the query $q$ and a sliding window $\mathcal{T}_{t-w:t}$ of recent steps. Instead of passing raw graph JSON to the solver, $\Psi$ condenses the local graph structure into step-specific guidance $g_t$.
+First, $\mathrm{Match}$ locates the agent in $G$ by matching its most recent procedure $a_{t-1}$ (such as the last tool call) to a node $u_t \in V$. Next, if a node matches, the framework extracts $\mathcal{N}_h(u_t)$, the directed neighborhood reachable within $h$ outgoing hops of $u_t$ ($h = 2$ in the paper). Reading a connected $h$-hop subgraph keeps both immediate actions and near-term follow-ups in view; if matching fails ($u_t = \emptyset$), it falls back to the full graph $G$. Finally, a guidance LLM $\Psi$ reads the serialized subgraph $G_t$ (its nodes, transitions, and `condition`, `guidance`, and `pitfalls` attributes) together with the query $q$ and a sliding window $\mathcal{T}_{t-w:t}$ of recent steps. Instead of passing the raw serialized graph to the solver, $\Psi$ condenses the local graph structure into step-specific guidance $g_t$.
 
-That guidance $g_t$ is appended to the solver prompt, and the solver samples its next action softly:
-
-$$a_t \sim P_{\text{solver}}(\cdot \mid q, \mathcal{T}_t, g_t)$$
-
-Because $g_t$ is natural-language advice rather than a hard state-machine mask, it steers the solver toward valid transitions and verification steps while leaving it free to adapt when an edge case calls for it.
+That guidance $g_t$ is appended to the solver prompt alongside the query $q$ and history $\mathcal{T}_t$, and the solver chooses its next action $a_t$ conditioned on all three. Because $g_t$ is natural-language advice rather than a hard state-machine mask, it steers the solver toward valid transitions and verification steps while leaving it free to adapt when an edge case calls for it.
 
 ---
 
@@ -77,9 +73,9 @@ Because $g_t$ is natural-language advice rather than a hard state-machine mask, 
 
 Writing a Procedural Graph by hand works for small workflows, yet becomes tedious and error-prone in complex domains. To remove manual authoring, the paper introduces an offline closed-loop self-evolution procedure that updates graph topology and edge attributes across refinement rounds $k = 1, \dots, K$, starting from either an expert prior or a bare `Start` $\to$ `End` skeleton.
 
-The graph stays frozen throughout every individual training or validation episode; updates occur strictly between batches. Each round $k$ starts from the current checkpoint $G_{k-1}$ and runs four steps:
+The graph stays frozen throughout every individual training or validation episode; updates occur strictly between batches. Each round $k$ starts from the last accepted checkpoint $G_{k-1}$ (a rejected candidate never becomes the base for the next round) and runs four steps:
 
-1. During the diagnostic rollout, the solver runs with $G_{k-1}$ on a training batch $\mathcal{B}_k \subset \mathcal{D}_{\text{train}}$, producing trajectories and task scores $\mathcal{E}_k = \{(q_i, \mathcal{T}_i^{(k)}, S_i^{(k)})\}$. High-scoring trajectories act as success examples, while low-scoring trajectories reveal failure patterns.
+1. During the diagnostic rollout, the solver runs with $G_{k-1}$ on a training batch $\mathcal{B}_k \subset \mathcal{D}_{\text{train}}$, producing a set of records $\mathcal{E}_k = \{(q_i, \mathcal{T}_i^{(k)}, S_i^{(k)})\}$ pairing each task query $q_i$ with its recorded action-observation trajectory $\mathcal{T}_i^{(k)}$ and final evaluation score $S_i^{(k)}$. High-scoring trajectories act as success examples, while low-scoring trajectories reveal failure patterns.
 
 2. For feedback-driven mutation, an offline LLM refiner contrasts failed and successful trajectories to spot repeated error loops, missing checks, or useful multi-step shortcuts. It outputs a structured edit set $\Delta G_k$ built from two primitive operations: adding missing verification nodes or transition edges, and deleting nodes or edges that steer the agent into loops, deadlocks, or errors. Editing an edge's `condition`, `guidance`, or `pitfalls` fields uses the same interface by deleting the edge and re-adding it with revised text. Applying $\Delta G_k$ to a copy of the checkpoint yields the candidate graph $G_k^{\text{cand}} = G_{k-1} \oplus \Delta G_k$.
 
@@ -122,17 +118,17 @@ Storing execution rules outside model weights changes both how an agent can adap
 * Structural verification, held-out validation gating, and rejection memory guard against regressions on the validation split and discourage the refiner from repeating failed edits.
 
 ### Disadvantages and Open Limitations
-* Calling a separate guidance LLM $\Psi$ at every decision step adds latency and token overhead. Even when guidance shortens trajectories, total token usage typically stays above an unguided baseline.
+* Calling a separate guidance LLM $\Psi$ at every decision step adds an extra LLM call per step and raises total token usage. Even when guidance shortens trajectories (which can reduce overall end-to-end latency on some tasks), total token consumption typically stays above an unguided baseline.
 * Online localization depends on exact matching between the last action and node names in $V$. An unmatched or novel action forces a fallback to the full graph, temporarily losing localization. Meanwhile, the structural validator checks reachability and endpoint validity, not whether action node names still match the live tool catalog.
 * Running training rollouts and held-out validation across multiple evolution rounds is compute-intensive, and small validation sets can make gating noisy on stochastic or borderline tasks.
 * Contrasting successful and failed trajectories, as well as gating candidates, requires reliable task scores or rubrics during offline evolution.
-* In the paper, the solver, guidance model, and refiner always use the same underlying LLM family. How well a Procedural Graph evolved with one model transfers to a different solver model or tool interface remains untested.
+* In the paper, the solver, guidance model, and refiner always use the same underlying LLM. How well a Procedural Graph evolved with one model transfers to a different solver model or tool interface remains untested.
 
 ---
 
 ## Experimental Takeaways
 
-The authors test Procedural Graphs on seven benchmarks covering distinct agentic tasks: multi-hop search QA (HotpotQA), multi-turn instruction retention (MultiChallenge), open-ended professional work graded by expert rubrics (GDPval), embodied household planning (ALFWorld), policy-compliant tool use ($\tau$-bench), multi-turn function calling (BFCL v3), and long-horizon financial management under macroeconomic crises (EnterpriseArena). Evaluation spans four frontier LLM families and seven baselines, ranging from unguided ReAct to episodic memory, retrieved trajectories, state-conditioned guidelines, induced linear workflows, and textual action rules.
+The authors test Procedural Graphs on seven benchmarks covering distinct agentic tasks: multi-hop search QA (HotpotQA), multi-turn instruction retention (MultiChallenge), open-ended professional work graded by expert rubrics (GDPval), embodied household planning (ALFWorld), policy-compliant tool use ($\tau$-bench), multi-turn function calling (BFCL v3), and long-horizon financial management under macroeconomic crises (EnterpriseArena). Evaluation spans four LLMs and seven baselines, ranging from unguided ReAct to episodic memory, retrieved trajectories, state-conditioned guidelines, induced linear workflows, and textual action rules.
 
 Across almost every model-benchmark pair, Procedural Graphs beat unguided ReAct as well as flat memory, exemplar retrieval, isolated guideline, and linear-workflow baselines. Explicit transitions between consecutive steps, paired with `condition` and `pitfalls` attributes, cut ordering errors and forgotten constraints. In the financial simulator, guidance does not push all models toward the same tool-call volume either: it trims redundant state-checking loops in overly verbose models while nudging cautious models to run forecasts and request financing early before liquidity crises hit (since capital arrives with a multi-month lag). In a function-calling case study, the graph also encourages restraint, helping the agent stop cleanly after returning a requested flight quote rather than continuing into unrequested booking actions.
 
@@ -141,7 +137,7 @@ Figure 6 highlights two patterns across initialization strategies. On multi-hop 
 ![Self-evolution trajectories on HotpotQA and MultiChallenge](/assets/images/procedural_graphs/fig6_self_evolution_trajectories.png)
 *Figure 6: Self-evolution validation trajectories comparing evolution from a static expert prior vs. from scratch. (a) On HotpotQA, starting from scratch surpasses the expert-initialized trajectory. (b) On MultiChallenge, iterative updates with validation gating repair a flawed initial expert prior. Source: Lu et al. (2026), arXiv:2609.09153.*
 
-Ablations show that how the graph reaches the solver matters just as much as the graph itself. Injecting the raw full graph, or even generating guidance from the full graph, can degrade performance on step-sensitive embodied tasks while ballooning token counts. Localizing to the 2-hop neighborhood around the active node and translating it with the guidance model yields the best task performance while cutting token cost sharply relative to full-graph generative guidance. Catching prerequisites early and avoiding dead-end loops reduces the number of solver steps on complex tasks. Even so, invoking the guidance model at every step keeps total token usage above unguided ReAct. Future optimizations such as caching guidance across steps or calling $\Psi$ only at branch points could reduce that overhead.
+Ablations show that how the graph reaches the solver matters just as much as the graph itself. Injecting the raw full graph, or even generating guidance from the full graph, can degrade performance on step-sensitive embodied tasks while ballooning token counts. Localizing to the 2-hop neighborhood around the active node and translating it with the guidance model yields the best task performance while cutting token cost sharply relative to full-graph generative guidance. Catching prerequisites early and avoiding dead-end loops reduces the number of solver steps on complex tasks. Even so, invoking the guidance model at every step keeps total token usage above unguided ReAct. Future optimizations such as reusing guidance across steps or generating it selectively could reduce that overhead.
 
 ---
 
